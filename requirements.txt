@@ -1,0 +1,3 @@
+# CLI (gb2sb3.py) requires Python 3.9+ standard library only (zero dependencies).
+# Desktop GUI (gb2sb3_gui.py) requires PySide6:
+PySide6>=6.5.0

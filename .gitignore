@@ -1,0 +1,17 @@
+# Python cache & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.DS_Store
+
+# Never accidentally commit commercial ROMs or recompiled commercial builds!
+*.gb
+*.gbc
+*.sb3
+*.sav
+
+# Allow the 100% original clean-room homebrew demo
+!sky_quest_demo.gb
+!Sky_Quest_Recompiled.sb3
