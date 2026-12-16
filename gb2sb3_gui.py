@@ -379,12 +379,12 @@ class GB2SB3Window(QMainWindow):
         self.sp_blocks.setToolTip("Max hot SM83 basic blocks statically compiled into Scratch warp blocks (auto-capped for 1MB+ ROMs)")
 
         self.sp_tiles = QSpinBox()
-        self.sp_tiles.setRange(16, 1000)
+        self.sp_tiles.setRange(16, 2000)
         self.sp_tiles.setValue(850)
         self.sp_tiles.setToolTip("Max unique 8x8 tiles baked as 1-stamp costumes via CHR-bank scanner + live trace")
 
         self.sp_trace = QSpinBox()
-        self.sp_trace.setRange(0, 2400)
+        self.sp_trace.setRange(0, 3600)
         self.sp_trace.setValue(900)
         self.sp_trace.setToolTip("Profile-guided headless trace frames (900 reaches Stage 1 gameplay to bake compressed sprites/tiles!)")
 

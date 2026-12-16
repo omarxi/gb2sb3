@@ -996,58 +996,120 @@ class ProjectBuilder:
             },
         }
 
-    def save_sb3(self, out_path: str) -> Dict[str, Any]:
+    def save_sb3(self, out_path: str, check_size: bool = True) -> Dict[str, Any]:
         proj = self.to_project_json()
-        self.validate(proj)
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        self.validate(proj, check_size=check_size)
+        parent_dir = os.path.dirname(os.path.abspath(out_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr("project.json", json.dumps(proj, separators=(",", ":")))
             for fname, data in self.assets.items():
                 z.writestr(fname, data)
         return proj
 
-    def validate(self, proj: Dict[str, Any]) -> None:
-        """Rigorous integrity + strict Scratch 3.0 sb3_schema.json checks."""
+    def validate(self, proj: Dict[str, Any], check_size: bool = True) -> None:
+        """Rigorous integrity + strict native vanilla Scratch 3.0 sb3_schema.json checks."""
+        import io
         import re
         import xml.etree.ElementTree as ET
+        from PIL import Image
+
         color_re = re.compile(r"^#[0-9a-fA-F]{6}$")
+        std_exts = {
+            "pen", "music", "videoSensing", "text2speech", "translate",
+            "makeymakey", "microbit", "ev3", "boost", "wedo2", "gdxfor",
+        }
+        bool_ops = {
+            "operator_equals", "operator_lt", "operator_gt",
+            "operator_and", "operator_or", "operator_not",
+            "operator_contains",
+            "sensing_keypressed", "sensing_mousedown",
+            "sensing_touchingobject", "sensing_touchingcolor",
+            "sensing_coloristouchingcolor", "data_listcontainsitem",
+        }
+
+        assert len(proj.get("monitors", [])) == 0, f"Visible monitors found: {len(proj.get('monitors', []))}"
+        for ext in proj.get("extensions", []):
+            assert ext in std_exts, f"Non-vanilla Scratch 3.0 extension: {ext!r}"
+        agent = str(proj.get("meta", {}).get("agent", ""))
+        assert "turbowarp" not in agent.lower(), f"TurboWarp meta.agent rejected: {agent!r}"
+
+        if check_size:
+            pj_bytes = len(json.dumps(proj, separators=(",", ":")).encode("utf-8"))
+            assert pj_bytes < 5_242_880, f"project.json exceeds 5.0 MiB (5,242,880 B): {pj_bytes:,} B"
+
         stage_vars = set(proj["targets"][0]["variables"].keys())
         stage_lists = set(proj["targets"][0]["lists"].keys())
         for t in proj["targets"]:
-            assert len(t["costumes"]) >= 1, f"Target {t['name']} has no costumes"
+            tname = t["name"]
+            for cobj in t.get("comments", {}).values():
+                txt = str(cobj.get("text", "")).lower()
+                assert "_twconfig_" not in txt and "turbowarp" not in txt, f"{tname}: TurboWarp comment rejected"
+            for lval in t["lists"].values():
+                assert len(lval[1]) <= 200_000, f"{tname}: list exceeds 200,000 items ({len(lval[1])})"
+            assert len(t["costumes"]) >= 1, f"Target {tname} has no costumes"
             for c in t["costumes"]:
                 assert c["md5ext"] in self.assets, f"Missing costume asset {c['md5ext']}"
                 assert "bitmapResolution" in c, f"Missing bitmapResolution on {c['name']}"
+                raw_asset = self.assets[c["md5ext"]]
                 if c["dataFormat"] == "svg":
-                    ET.fromstring(self.assets[c["md5ext"]])
+                    root = ET.fromstring(raw_asset)
+                    assert root.tag.split("}")[-1].lower() == "svg", f"Invalid SVG root tag in {c['md5ext']}: {root.tag}"
+                elif c["dataFormat"] == "png":
+                    im = Image.open(io.BytesIO(raw_asset))
+                    im.verify()
+                    im2 = Image.open(io.BytesIO(raw_asset))
+                    im2.load()
+                    assert im2.width > 0 and im2.height > 0, f"Zero-dimension PNG {c['md5ext']}"
             for s in t["sounds"]:
                 assert s["md5ext"] in self.assets, f"Missing sound asset {s['md5ext']}"
                 assert "format" in s, f"Missing format on {s['name']}"
             blocks = t["blocks"]
             valid_vars = stage_vars | set(t["variables"].keys())
             valid_lists = stage_lists | set(t["lists"].keys())
+            defined_procs = set()
             for bid, b in blocks.items():
+                op = b.get("opcode", "")
+                assert not op.startswith("tw_"), f"{tname}: TurboWarp opcode rejected: {op}"
+                if op == "procedures_prototype":
+                    defined_procs.add(b["mutation"]["proccode"])
+            for bid, b in blocks.items():
+                op = b.get("opcode", "")
+                if op == "procedures_definition":
+                    cb_inp = b.get("inputs", {}).get("custom_block")
+                    assert isinstance(cb_inp, list) and len(cb_inp) >= 2 and cb_inp[1] in blocks, f"{tname}: broken custom_block on {bid}"
+                    assert blocks[cb_inp[1]].get("opcode") == "procedures_prototype", f"{tname}: custom_block not prototype on {bid}"
+                elif op == "procedures_call":
+                    pc = b["mutation"]["proccode"]
+                    assert pc in defined_procs, f"{tname}: undefined procedure call {pc!r}"
+                    for aname, aval in b.get("inputs", {}).items():
+                        if isinstance(aval, list) and len(aval) >= 2 and isinstance(aval[1], str):
+                            child = blocks.get(aval[1], {})
+                            assert child.get("opcode") not in bool_ops, (
+                                f"{tname}: boolean reporter {child.get('opcode')} passed to proc {pc!r} arg {aname}"
+                            )
                 if b["next"] is not None:
-                    assert b["next"] in blocks, f"{t['name']}: broken next {b['next']} on {bid}"
+                    assert b["next"] in blocks, f"{tname}: broken next {b['next']} on {bid}"
                 if b["parent"] is not None:
-                    assert b["parent"] in blocks, f"{t['name']}: broken parent {b['parent']} on {bid}"
+                    assert b["parent"] in blocks, f"{tname}: broken parent {b['parent']} on {bid}"
                 for k, v in b["inputs"].items():
-                    assert isinstance(v, list) and v[0] in (1, 2, 3), f"{t['name']}: bad input {k}={v} on {bid}"
+                    assert isinstance(v, list) and v[0] in (1, 2, 3), f"{tname}: bad input {k}={v} on {bid}"
                     if v[0] == 3:
-                        assert len(v) == 3, f"{t['name']}: status 3 len != 3 on {bid}"
+                        assert len(v) == 3, f"{tname}: status 3 len != 3 on {bid}"
                         if isinstance(v[1], list):
-                            assert v[1][0] in (12, 13), f"{t['name']}: status 3 slot 1 literal {v} on {bid}"
+                            assert v[1][0] in (12, 13), f"{tname}: status 3 slot 1 literal {v} on {bid}"
                     for elem in v[1:]:
                         if isinstance(elem, str):
-                            assert elem in blocks, f"{t['name']}: broken input {k}->{elem} on {bid}"
+                            assert elem in blocks, f"{tname}: broken input {k}->{elem} on {bid}"
                         elif isinstance(elem, list):
                             if elem[0] == 9:
                                 assert isinstance(elem[1], str) and color_re.match(elem[1]), (
-                                    f"{t['name']}: invalid color primitive {elem} on {bid}"
+                                    f"{tname}: invalid color primitive {elem} on {bid}"
                                 )
                             elif elem[0] == 12:
-                                assert elem[2] in valid_vars, f"{t['name']}: missing var {elem} on {bid}"
+                                assert elem[2] in valid_vars, f"{tname}: missing var {elem} on {bid}"
                 if "VARIABLE" in b["fields"]:
-                    assert b["fields"]["VARIABLE"][1] in valid_vars, f"{t['name']}: missing var field on {bid}"
+                    assert b["fields"]["VARIABLE"][1] in valid_vars, f"{tname}: missing var field on {bid}"
                 if "LIST" in b["fields"]:
-                    assert b["fields"]["LIST"][1] in valid_lists, f"{t['name']}: missing list field on {bid}"
+                    assert b["fields"]["LIST"][1] in valid_lists, f"{tname}: missing list field on {bid}"

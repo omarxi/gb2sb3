@@ -37,12 +37,57 @@ def _encode_png_rgba(w: int, h: int, rows: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b"")
 
 
-def tile16_to_png(tile16: bytes, transparent_zero: bool = False) -> bytes:
+def pal4_to_rgba(pal4: Tuple[int, int, int, int], transparent_zero: bool = False) -> List[Tuple[int, int, int, int]]:
+    """Convert canonical 4-color palette (DMG tagged 0x10000|shade or CGB RGB555 0..32767) to RGBA list."""
+    out: List[Tuple[int, int, int, int]] = []
+    for ci, v in enumerate(pal4):
+        if transparent_zero and ci == 0:
+            out.append((0, 0, 0, 0))
+        elif v >= 0x10000:
+            out.append(DMG_RGBA[v & 3])
+        else:
+            out.append(((v & 31) << 3, ((v >> 5) & 31) << 3, ((v >> 10) & 31) << 3, 255))
+    return out
+
+
+def pal_hash(pal4: Tuple[int, int, int, int], trans0: int) -> int:
+    """Exact palette hash matching Scratch runtime computation (zero JS IEEE-754 rounding error)."""
+    if all(v >= 0x10000 for v in pal4[1:]):
+        s1, s2, s3 = pal4[1] & 3, pal4[2] & 3, pal4[3] & 3
+        if trans0:
+            return 512 + (s1 * 4 + s2 * 16 + s3 * 64)
+        s0 = pal4[0] & 3
+        return 256 + (s0 + s1 * 4 + s2 * 16 + s3 * 64)
+    c0 = 0 if trans0 else (pal4[0] & 0x7FFF)
+    c1, c2, c3 = pal4[1] & 0x7FFF, pal4[2] & 0x7FFF, pal4[3] & 0x7FFF
+    h = 1024
+    for c in (c0, c1, c2, c3):
+        h = (h * 32771 + c + 1) % HASH_MOD
+    return h or 1
+
+
+def variant_hash(th: int, ph: int, trans0: int, yfl: int) -> int:
+    """Exact (tile_hash, pal_hash, trans0, yfl) hash matching Scratch runtime VHT lookup."""
+    h = (th * HASH_MUL + ph + 1) % HASH_MOD
+    h = (h * HASH_MUL + (trans0 * 2 + yfl + 1)) % HASH_MOD
+    return h or 1
+
+
+def tile16_to_png(
+    tile16: bytes,
+    transparent_zero: bool = False,
+    palette_rgba: Optional[List[Tuple[int, int, int, int]]] = None,
+    y_flip: bool = False,
+) -> bytes:
     """Convert a 16-byte Game Boy 2bpp 8x8 tile into a crisp 16x16 (2x) RGBA PNG BitmapSkin!"""
-    pal = DMG_RGBA_TRANS0 if transparent_zero else DMG_RGBA
+    if palette_rgba is not None:
+        pal = [(0, 0, 0, 0) if (transparent_zero and ci == 0) else palette_rgba[ci] for ci in range(4)]
+    else:
+        pal = DMG_RGBA_TRANS0 if transparent_zero else DMG_RGBA
     out = bytearray()
     for y in range(8):
-        b0, b1 = tile16[y * 2], tile16[y * 2 + 1]
+        ry = (7 - y) if y_flip else y
+        b0, b1 = tile16[ry * 2], tile16[ry * 2 + 1]
         row = bytearray(1 + 16 * 4)  # filter byte 0 + 16 RGBA pixels
         p = 1
         for x in range(8):
@@ -55,6 +100,44 @@ def tile16_to_png(tile16: bytes, transparent_zero: bool = False) -> bytes:
         out.extend(row)
         out.extend(row)
     return _encode_png_rgba(16, 16, bytes(out))
+
+
+def metatile_to_png(cells4: Tuple[Tuple[bytes, Tuple[int, int, int, int], int, int], ...]) -> bytes:
+    """Convert a 2x2 quad of (tile16, pal4, xfl, yfl) opaque BG cells into a crisp 32x32 (2x) RGBA PNG!"""
+    # cells4 order: (tl, tr, bl, br)
+    pals = [pal4_to_rgba(c[1], transparent_zero=False) for c in cells4]
+    out = bytearray()
+    for qy in range(2):
+        c_left = cells4[qy * 2]
+        c_right = cells4[qy * 2 + 1]
+        p_left = pals[qy * 2]
+        p_right = pals[qy * 2 + 1]
+        td_l, _, xl, yl = c_left
+        td_r, _, xr, yr = c_right
+        for y in range(8):
+            ryl = (7 - y) if yl else y
+            ryr = (7 - y) if yr else y
+            b0l, b1l = td_l[ryl * 2], td_l[ryl * 2 + 1]
+            b0r, b1r = td_r[ryr * 2], td_r[ryr * 2 + 1]
+            row = bytearray(1 + 32 * 4)
+            p = 1
+            for x in range(8):
+                px = x if xl else (7 - x)
+                ci = ((b0l >> px) & 1) | (((b1l >> px) & 1) << 1)
+                r, g, b, a = p_left[ci]
+                row[p] = r; row[p + 1] = g; row[p + 2] = b; row[p + 3] = a
+                row[p + 4] = r; row[p + 5] = g; row[p + 6] = b; row[p + 7] = a
+                p += 8
+            for x in range(8):
+                px = x if xr else (7 - x)
+                ci = ((b0r >> px) & 1) | (((b1r >> px) & 1) << 1)
+                r, g, b, a = p_right[ci]
+                row[p] = r; row[p + 1] = g; row[p + 2] = b; row[p + 3] = a
+                row[p + 4] = r; row[p + 5] = g; row[p + 6] = b; row[p + 7] = a
+                p += 8
+            out.extend(row)
+            out.extend(row)
+    return _encode_png_rgba(32, 32, bytes(out))
 
 
 def strip4_to_png(code: int, transparent_zero: bool = True) -> bytes:
@@ -286,13 +369,106 @@ _STROKES = {
 }
 
 
+def is_tile_y_symmetric(td: bytes) -> bool:
+    return all(td[r * 2:r * 2 + 2] == td[(7 - r) * 2:(7 - r) * 2 + 2] for r in range(4))
+
+
+def extract_variants(
+    traced_variants: Optional[Dict[Tuple[bytes, Tuple[int, int, int, int], int, int], int]],
+    base_tiles: Optional[List[bytes]] = None,
+    max_variants: int = 600,
+) -> List[Tuple[bytes, Tuple[int, int, int, int], int, int]]:
+    """Select hot traced (tile16, pal4, is_sp, yfl) variants not already covered by base DMG 0xE4 tiles."""
+    if not traced_variants or max_variants <= 0:
+        return []
+    base_set = set(base_tiles) if base_tiles else set()
+    dmg_bg_e4 = (0x10000, 0x10001, 0x10002, 0x10003)
+    dmg_sp_e4 = (0, 0x10001, 0x10002, 0x10003)
+
+    ordered = sorted(traced_variants.items(), key=lambda kv: (-kv[1], kv[0]))
+    seen_vh: Set[int] = set()
+    accepted: Set[Tuple[bytes, Tuple[int, int, int, int], int, int]] = set()
+    out: List[Tuple[bytes, Tuple[int, int, int, int], int, int]] = []
+
+    for (td, pal4, is_sp, yfl), _hits in ordered:
+        if len(out) >= max_variants:
+            break
+        if len(td) != 16:
+            continue
+        is_dmg_e4 = (pal4 == dmg_sp_e4) if is_sp else (pal4 == dmg_bg_e4)
+        sym = is_tile_y_symmetric(td)
+        if is_dmg_e4 and td in base_set and (yfl == 0 or sym):
+            continue
+        eff_yfl = 0 if sym else yfl
+        key = (td, pal4, is_sp, eff_yfl)
+        if key in accepted:
+            continue
+        if is_dmg_e4 and td in base_set and eff_yfl == 0:
+            continue
+        th = tile_hash(td) or 1
+        ph = pal_hash(pal4, is_sp)
+        vh = variant_hash(th, ph, is_sp, eff_yfl)
+        if vh in seen_vh:
+            continue
+        seen_vh.add(vh)
+        accepted.add(key)
+        out.append(key)
+    return out
+
+
+def extract_metatiles(
+    traced_metatiles: Optional[Dict[Tuple, int]],
+    base_tiles: List[bytes],
+    variants: Optional[List[Tuple[bytes, Tuple[int, int, int, int], int, int]]] = None,
+    max_metatiles: int = 250,
+) -> List[Tuple[Tuple[bytes, Tuple[int, int, int, int], int, int], ...]]:
+    """Select hot traced 2x2 opaque BG quads whose 4 sub-tiles are all baked in base_tiles or variants."""
+    if not traced_metatiles or max_metatiles <= 0:
+        return []
+    dmg_bg_e4 = (0x10000, 0x10001, 0x10002, 0x10003)
+    base_idx = {td: i for i, td in enumerate(base_tiles)}
+    var_idx: Dict[Tuple[bytes, Tuple[int, int, int, int], int], int] = {}
+    if variants:
+        for i, (td, pal4, is_sp, yfl) in enumerate(variants):
+            if is_sp == 0:
+                var_idx[(td, pal4, yfl)] = i
+
+    def resolve_cell_id(cell: Tuple[bytes, Tuple[int, int, int, int], int, int]) -> Optional[Tuple]:
+        td, pal4, xfl, yfl = cell
+        eff_yfl = 0 if is_tile_y_symmetric(td) else yfl
+        if pal4 == dmg_bg_e4 and eff_yfl == 0 and td in base_idx:
+            return ("B", base_idx[td], xfl)
+        vi = var_idx.get((td, pal4, eff_yfl))
+        if vi is not None:
+            return ("V", vi, xfl)
+        return None
+
+    ordered = sorted(traced_metatiles.items(), key=lambda kv: (-kv[1], kv[0]))
+    seen_q: Set[Tuple] = set()
+    out: List[Tuple[Tuple[bytes, Tuple[int, int, int, int], int, int], ...]] = []
+    for quad, _hits in ordered:
+        if len(out) >= max_metatiles:
+            break
+        ids = tuple(resolve_cell_id(c) for c in quad)
+        if any(x is None for x in ids):
+            continue
+        if ids in seen_q:
+            continue
+        seen_q.add(ids)
+        out.append(quad)
+    return out
+
+
 def add_ppu_costumes(
-    eng: TargetBuilder, tiles: List[bytes], bake_sprites: bool = True
+    eng: TargetBuilder,
+    tiles: List[bytes],
+    bake_sprites: bool = True,
+    variants: Optional[List[Tuple[bytes, Tuple[int, int, int, int], int, int]]] = None,
+    metatiles: Optional[List[Tuple[Tuple[bytes, Tuple[int, int, int, int], int, int], ...]]] = None,
 ) -> Dict[str, int]:
     """
-    Register pre-decoded GPU PNG BitmapSkin costumes for ALL PPU tiles, strips, and fills!
-    Eliminates 100% of Scratch 3.0 SVGSkin CPU rasterization / mipmap stutters and makes
-    WebGL pen_stamp() 3-5x faster on native vanilla Scratch!
+    Register pre-decoded GPU PNG BitmapSkin costumes for ALL PPU tiles, strips, fills,
+    and traced palette/Y-flip/2x2 meta-tile variants!
     """
     cmap: Dict[str, int] = {}
 
@@ -332,6 +508,30 @@ def add_ppu_costumes(
             f'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="12" viewBox="0 0 10 12">{ps}</svg>',
             5, 6,
         )
+
+    # 6. Baked traced palette / Y-flip / transparent-0 variant PNGs
+    if variants:
+        cmap["var_0"] = len(eng.costumes) + 1
+        for i, (td, pal4, is_sp, yfl) in enumerate(variants):
+            eng.add_costume_png(
+                f"vt_{i}",
+                tile16_to_png(td, transparent_zero=bool(is_sp), palette_rgba=pal4_to_rgba(pal4, bool(is_sp)), y_flip=bool(yfl)),
+                0, 0, bitmap_resolution=1,
+            )
+        cmap["var_n"] = len(variants)
+    else:
+        cmap["var_0"] = 0
+        cmap["var_n"] = 0
+
+    # 7. Baked traced 2x2 (32x32) BG meta-tile PNGs
+    if metatiles:
+        cmap["mt_0"] = len(eng.costumes) + 1
+        for i, quad in enumerate(metatiles):
+            eng.add_costume_png(f"mt_{i}", metatile_to_png(quad), 0, 0, bitmap_resolution=1)
+        cmap["mt_n"] = len(metatiles)
+    else:
+        cmap["mt_0"] = 0
+        cmap["mt_n"] = 0
 
     return cmap
 

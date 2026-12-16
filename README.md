@@ -9,18 +9,19 @@ Includes both a zero-dependency **CLI** (`gb2sb3.py`), a modern **PySide6 Deskto
 ## Key Features
 
 - **Hybrid Static Recompiler + All-512-Opcode Fallback CPU**
-  - Profile-guided recursive-descent SM83 disassembler (tracks `CALL`, `JP`, `JP (HL)`, `RET`/`RETI` bank trampolines, and hot loops across all ROM banks).
-  - Compiles the hottest basic blocks into `warp=True` Scratch custom blocks with **dead-flag elimination**, **tight self-loop inlining**, and **VBlank/STAT/IRQ spin fast-forwarding**.
-  - Turbo fallback interpreter covers all 512 SM83 + `0xCB` opcodes with direct `ROM0`/`ROMX`/`HRAM` fetches, `chkBB` straight-line dispatch skipping, and cycle-batched hardware ticking.
-- **Zero-Decode `0.001 ms` Bank Switching (32 KB – 2 MB Cartridges)**
-  - Full **MBC0 / MBC1 / MBC3 / MBC5** + **DMG & GBC** hardware support (`KEY1+STOP` double speed, `HDMA5` 16-byte-per-tile 48-bit Hex DMA, VRAM/WRAM banking, 4x-unrolled OAM DMA, `STAT` Modes 0–3, `LYC`, `DIV`/`TIMA`, Serial).
-  - Zero bank-decode freeze spikes: Bank 0 is flat (`ROM0`), switchable banks swap in 1 single Scratch block via native V8 `0x` Hex (`<= 1 MB`) or direct case-insensitive-safe B64S (`2 MB`).
-- **Pixel-Accurate 30 FPS GPU-PNG PPU**
-  - Pre-bakes up to 850 traced & CHR-scanned 8×8 tiles as **pre-decoded GPU PNG `BitmapSkin`s** (`bt_*`, `st_*`, `p4_0..255`, `sol_0..3`) — eliminating Scratch 3.0's `SVGSkin` CPU rasterization stutters.
-  - **Tri-Path Renderer:** `dirtyMap` + `oldSp` zero-loop fast path for steady frames, row-sliced incremental pattern updates, lean scroll path, full OAM **X-flip**, **Y-flip**, and **`8×16` Y-flip tile swapping**.
-  - **Closed-Loop PID Frame Governor:** measures real PPU time every frame and adapts the CPU time budget dynamically to stay inside Scratch's `33.33 ms` 30 FPS VSync window.
-- **100% Native Scratch 3.0 Compliant**
-  - Automatic `< 4.90 MB` `project.json` auto-trimmer, `< 200,000` list-item enforcement, zero visible monitors, and built-in `.sb3` validator.
+  - Profile-guided recursive-descent SM83 disassembler (tracks `CALL`, `JP`, `JP (HL)`, `RET`/`RETI` bank trampolines, and hot loops across all ROM banks up to 4 MB).
+  - Compiles the hottest basic blocks into `warp=True` Scratch custom blocks with **dead-flag elimination**, **superblock/self-loop inlining**, **cycle-batched hardware ticking**, and **STAT/LYC/VBlank-accurate IRQ spin fast-forwarding**.
+  - Turbo fallback interpreter covers all 512 SM83 + `0xCB` opcodes with direct `ROM0`/`ROMX`/`HRAM` fetches, `chkBB` straight-line dispatch skipping, and zero cold-bank compilation overhead.
+- **Zero-Freeze Bank Switching & Packing (32 KB – 4 MB Cartridges)**
+  - Full **MBC0 / MBC1 (Mode 0 & Mode 1) / MBC3 (7-bit banks + RTC latch) / MBC5 (9-bit banks, up to 256 banks / 4 MB)** + up to **128 KB SRAM** + **DMG & GBC** hardware support (`KEY1+STOP` double speed, resumable `HDMA5` DMA, VRAM/WRAM banking, OAM DMA, `STAT` Modes 0–3, `LYC`, `DIV`/`TIMA`, Serial).
+  - Zero bank-decode freezes: Bank 0 is flat (`ROM0`), switchable banks pack via native `0x` Hex (`<= 1 MB`), direct B64S (`2 MB`), or compact LZSS bank compression (`4 MB`) strictly under Scratch's `5 MB` `project.json` limit.
+- **Pixel-Exact 30 FPS GPU-PNG PPU (DMG & Full GBC Color)**
+  - Pre-bakes traced & CHR-scanned 8×8 tiles, **palette/flip variants**, and **2×2 meta-tiles** as pre-decoded GPU PNG `BitmapSkin`s (`bt_*`, `st_*`, `vt_*`, `mt_*`, `p4_0..255`, `sol_0..3`) — eliminating Scratch 3.0's `SVGSkin` CPU rasterization stutters.
+  - **Full DMG & GBC Fidelity:** exact `BGP`/`OBP0/1`, `BG_CRAM`/`OBJ_CRAM` (including mid-screen palette splits), `VBK=1` tiles, `LCDC.4` signed/unsigned addressing, `WX < 7` Window clipping, mid-screen `LYC`/Window raster splits (`splitLog`), OAM **X/Y-flip**, **`8×16` Y-flip tile swapping**, and **`0x80` BG-over-OBJ / OBJ-behind-BG priority**.
+  - **Tri-Path + OAM-Diffing Renderer:** `dirtyMap` + `dirtyWin` + `oamDiff` zero-loop fast path on steady frames, `MAP_MT` 2×2 meta-tile active scrolling, and bounded progressive RLE4 rendering for runtime-decompressed tiles.
+  - **Closed-Loop PID Frame Governor:** measures real PPU time every frame and adapts the CPU time budget dynamically to sustain `<= 33.33 ms` (30 FPS) under native vanilla Scratch 3.0.
+- **100% Native Vanilla Scratch 3.0 Compliant**
+  - Automatic `< 4.90 MiB` `project.json` auto-trimmer, `<= 200,000` list-item enforcement, zero visible monitors, PIL PNG & XML SVG integrity validation, zero TurboWarp dependencies.
 
 ---
 
